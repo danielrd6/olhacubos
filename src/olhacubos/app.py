@@ -91,6 +91,129 @@ class FitInfoDialog(QtWidgets.QDialog):
         self._text = "\n\n".join(chunks)
 
 
+class HeaderDialog(QtWidgets.QDialog):
+    """Non-modal viewer for the FITS header of any extension of the file."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("FITS headers")
+        self.resize(760, 640)
+        self._headers: list[tuple[str, str]] = []
+
+        self.ext = QtWidgets.QComboBox()
+        self.ext.currentIndexChanged.connect(self._show)
+        self.filter = QtWidgets.QLineEdit()
+        self.filter.setPlaceholderText("Filter cards (e.g. CRVAL, BUNIT)…")
+        self.filter.setClearButtonEnabled(True)
+        self.filter.textChanged.connect(self._show)
+        self.text = QtWidgets.QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+        font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
+        self.text.setFont(font)
+        self.count = QtWidgets.QLabel()
+        self.count.setStyleSheet("color:#7d8590;")
+
+        top = QtWidgets.QFormLayout()
+        top.addRow("Extension", self.ext)
+        top.addRow("Filter", self.filter)
+        copy = QtWidgets.QPushButton("Copy to clipboard")
+        copy.clicked.connect(lambda: QtWidgets.QApplication.clipboard().setText(
+            self.text.toPlainText()))
+        close = QtWidgets.QPushButton("Close")
+        close.clicked.connect(self.close)
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.addWidget(self.count)
+        buttons.addStretch(1)
+        buttons.addWidget(copy)
+        buttons.addWidget(close)
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addLayout(top)
+        lay.addWidget(self.text, 1)
+        lay.addLayout(buttons)
+
+    def set_headers(self, headers: list[tuple[str, str]], title: str = ""):
+        keep = self.ext.currentIndex()
+        self._headers = headers
+        self.setWindowTitle(f"FITS headers — {title}" if title else "FITS headers")
+        self.ext.blockSignals(True)
+        self.ext.clear()
+        self.ext.addItems([label for label, _ in headers])
+        self.ext.setCurrentIndex(keep if 0 <= keep < len(headers) else 0)
+        self.ext.blockSignals(False)
+        self._show()
+
+    def _show(self, *_):
+        i = self.ext.currentIndex()
+        if not 0 <= i < len(self._headers):
+            self.text.clear()
+            self.count.setText("")
+            return
+        cards = self._headers[i][1].splitlines()
+        q = self.filter.text().strip().lower()
+        shown = [c for c in cards if q in c.lower()] if q else cards
+        self.text.setPlainText("\n".join(shown))
+        self.count.setText(f"{len(shown)} of {len(cards)} cards" if q
+                           else f"{len(cards)} cards")
+
+
+class CurvesDialog(QtWidgets.QDialog):
+    """Non-modal checklist of what is drawn in the spectrum panel."""
+
+    def __init__(self, win: "MainWindow"):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Spectrum curves")
+        self.setMinimumWidth(260)
+        self._boxes: dict[str, QtWidgets.QCheckBox] = {}
+        self.box_layout = QtWidgets.QVBoxLayout()
+
+        all_ = QtWidgets.QPushButton("All")
+        none = QtWidgets.QPushButton("None")
+        lines_only = QtWidgets.QPushButton("Lines only")
+        lines_only.setToolTip("Hide everything except the line components")
+        all_.clicked.connect(lambda: self._set_all(lambda k: True))
+        none.clicked.connect(lambda: self._set_all(lambda k: False))
+        lines_only.clicked.connect(lambda: self._set_all(lambda k: k.startswith("line:")))
+        close = QtWidgets.QPushButton("Close")
+        close.clicked.connect(self.close)
+        row = QtWidgets.QHBoxLayout()
+        for b in (all_, none, lines_only):
+            row.addWidget(b)
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addLayout(self.box_layout)
+        lay.addLayout(row)
+        lay.addWidget(close, alignment=QtCore.Qt.AlignmentFlag.AlignRight)
+
+    def rebuild(self, entries: list[tuple[str, str, str | None]]):
+        """entries: (key, label, colour or None), in display order."""
+        for b in self._boxes.values():
+            self.box_layout.removeWidget(b)
+            b.deleteLater()
+        self._boxes = {}
+        for key, label, color in entries:
+            b = QtWidgets.QCheckBox(label)
+            if color:
+                pm = QtGui.QPixmap(18, 4)
+                pm.fill(QtGui.QColor(color))
+                b.setIcon(QtGui.QIcon(pm))
+            b.setChecked(key not in self.win.hidden)
+            b.toggled.connect(lambda on, k=key: self.win._set_curve_visible(k, on))
+            self.box_layout.addWidget(b)
+            self._boxes[key] = b
+        self.adjustSize()
+
+    def _set_all(self, want):
+        for key, b in self._boxes.items():
+            b.blockSignals(True)
+            b.setChecked(want(key))
+            b.blockSignals(False)
+            (self.win.hidden.discard if want(key) else self.win.hidden.add)(key)
+        self.win._apply_visibility()
+
+
 _SPECTRAL = ["#9e0142", "#d53e4f", "#f46d43", "#fdae61", "#fee08b", "#ffffbf",
              "#e6f598", "#abdda4", "#66c2a5", "#3288bd", "#5e4fa2"]  # ColorBrewer
 
@@ -151,6 +274,11 @@ class ContrastDialog(QtWidgets.QDialog):
         self.transform.addItems(["Linear", "Log"])
         self.cmap = QtWidgets.QComboBox()
         self.cmap.addItems(list(win.cmaps))
+        self.negate = QtWidgets.QCheckBox("Multiply by −1")
+        self.negate.setToolTip(
+            "Show this map with its values multiplied by −1, e.g. to turn the\n"
+            "negative equivalent widths of emission lines positive so that the\n"
+            "log scale can be used. Remembered per map; the file is not changed.")
         self.msg = QtWidgets.QLabel()
         self.msg.setStyleSheet("color:#c0392b;")
         self.msg.setWordWrap(True)
@@ -159,6 +287,7 @@ class ContrastDialog(QtWidgets.QDialog):
         form.addRow("Minimum", self.lo)
         form.addRow("Maximum", self.hi)
         form.addRow("Transform", self.transform)
+        form.addRow("Values", self.negate)
         form.addRow("Colormap", self.cmap)
 
         apply_ = QtWidgets.QPushButton("Apply limits")
@@ -182,6 +311,7 @@ class ContrastDialog(QtWidgets.QDialog):
         full.clicked.connect(lambda: win._reset_limits("minmax"))
         self.transform.currentIndexChanged.connect(lambda i: win._set_log(i == 1))
         self.cmap.currentTextChanged.connect(win._set_cmap)
+        self.negate.toggled.connect(win._set_negated)
 
     # -------------------------------------------------------- input
     def _apply(self):
@@ -205,10 +335,10 @@ class ContrastDialog(QtWidgets.QDialog):
             self._dragging = False
 
     # ------------------------------------------------------- output
-    def sync(self, m, lim, log: bool, cmap: str):
+    def sync(self, m, lim, log: bool, cmap: str, negated: bool = False):
         """Show the state of map `m` (a MapSpec) with limits `lim` (data units)."""
-        self.title.setText(f"<b>{m.label}</b>")
-        widgets = (self.lo, self.hi, self.transform, self.cmap)
+        self.title.setText(f"<b>{m.label}</b>" + ("  (× −1)" if negated else ""))
+        widgets = (self.lo, self.hi, self.transform, self.cmap, self.negate)
         for w in widgets:
             w.blockSignals(True)
         if lim is not None:
@@ -216,17 +346,19 @@ class ContrastDialog(QtWidgets.QDialog):
             self.hi.setText(f"{lim[1]:.6g}")
         self.transform.setCurrentIndex(1 if log else 0)
         self.cmap.setCurrentText(cmap)
+        self.negate.setChecked(negated)
         for w in widgets:
             w.blockSignals(False)
-        self._update_hist(m, lim, log, cmap)
+        self._update_hist(m, lim, log)
 
-    def _update_hist(self, m, lim, log: bool, cmap: str):
+    def _update_hist(self, m, lim, log: bool):
         pi = self.hist.getPlotItem()
         pi.setLabel("bottom", "log₁₀(value)" if log else "value")
         if self.bars is not None:
             pi.removeItem(self.bars)
             self.bars = None
-        v = m.data[np.isfinite(m.data)]
+        d = self.win._data(m)
+        v = d[np.isfinite(d)]
         if log:
             v = np.log10(v[v > 0])
         if v.size == 0:
@@ -234,7 +366,7 @@ class ContrastDialog(QtWidgets.QDialog):
             return
         self.region.setVisible(True)
 
-        key = (m.key, log)
+        key = (m.key, log, m.key in self.win._negated)
         if key != self._hist_key:  # recompute only when the map or transform changes
             self._hist = np.histogram(v, bins=self.NBINS)
             self._hist_key = key
@@ -248,7 +380,7 @@ class ContrastDialog(QtWidgets.QDialog):
             frac = np.clip((centers - t_lim[0]) / (t_lim[1] - t_lim[0]), 0, 1)
         else:
             frac = np.linspace(0, 1, centers.size)
-        colors = self.win.cmaps[cmap].map(frac, mode="byte")
+        colors = self.win.cmaps[self.win.cmap_name].map(frac, mode="byte")
         self.bars = pg.BarGraphItem(
             x=centers, height=counts, width=width * 0.92,
             brushes=[pg.mkBrush(*c) for c in colors], pen=pg.mkPen(None))
@@ -336,10 +468,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cmap_name = "magma"
         self.log_scale = False
         self._limits: dict[str, tuple[float, float]] = {}  # manual limits per map
+        self._negated: set[str] = set()   # map keys shown multiplied by -1
+        self.hidden: set[str] = set()     # spectrum curves switched off (by key)
         self.info_dlg = FitInfoDialog(self)
+        self.header_dlg = HeaderDialog(self)
 
         self._build_ui()
         self.contrast_dlg = ContrastDialog(self)
+        self.curves_dlg = CurvesDialog(self)
         self._build_menu()
         shortcut_cls = getattr(QtGui, "QShortcut", None) or QtWidgets.QShortcut
         self._esc = shortcut_cls(QtGui.QKeySequence("Esc"), self)
@@ -447,8 +583,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.c_cont = self.p_spec.plot(
             pen=pg.mkPen("#ffb703", width=1.2, style=QtCore.Qt.PenStyle.DashLine),
             name="continuum")
+        self.c_stellar = self.p_spec.plot(
+            pen=pg.mkPen("#e07a5f", width=1.3), name="stellar")
         self.c_model = self.p_spec.plot(pen=pg.mkPen("#ffffff", width=2), name="model")
         self.c_comps: list[pg.PlotDataItem] = []
+        self.comp_colors: dict[str, str] = {}
         self.c_res = self.p_res.plot(pen=pg.mkPen("#7d8590", width=1))
         self.p_res.addItem(pg.InfiniteLine(
             pos=0, angle=0, pen=pg.mkPen("#ffffff55", width=1)))
@@ -502,6 +641,10 @@ class MainWindow(QtWidgets.QMainWindow):
         reset.setToolTip("Zoom x to the fit window and re-enable auto y")
         reset.clicked.connect(self._reset_view)
 
+        curves = QtWidgets.QPushButton("Curves…")
+        curves.setToolTip("Choose which curves are shown in the spectrum (Ctrl+L)")
+        curves.clicked.connect(self._show_curves)
+
         info = QtWidgets.QPushButton("Fit info…")
         info.setToolTip("Show all fit information for the selected spaxel (Ctrl+I)")
         info.clicked.connect(self._show_info)
@@ -522,6 +665,7 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(self.auto_y)
         lay.addWidget(reset)
         lay.addStretch(1)
+        lay.addWidget(curves)
         lay.addWidget(info)
         return lay
 
@@ -529,7 +673,12 @@ class MainWindow(QtWidgets.QMainWindow):
         act = QtGui.QAction("&Open fit result…", self)
         act.setShortcut("Ctrl+O")
         act.triggered.connect(self._open_dialog)
-        self.menuBar().addMenu("&File").addAction(act)
+        file_menu = self.menuBar().addMenu("&File")
+        file_menu.addAction(act)
+        act_h = QtGui.QAction("FITS &headers…", self)
+        act_h.setShortcut("Ctrl+H")
+        act_h.triggered.connect(self._show_headers)
+        file_menu.addAction(act_h)
         act2 = QtGui.QAction("&Fit information…", self)
         act2.setShortcut("Ctrl+I")
         act2.triggered.connect(self._show_info)
@@ -539,6 +688,10 @@ class MainWindow(QtWidgets.QMainWindow):
         act3.setShortcut("Ctrl+K")
         act3.triggered.connect(self._show_contrast)
         view.addAction(act3)
+        act4 = QtGui.QAction("Spectrum c&urves…", self)
+        act4.setShortcut("Ctrl+L")
+        act4.triggered.connect(self._show_curves)
+        view.addAction(act4)
 
     # --------------------------------------------------------- loading
     def _open_dialog(self):
@@ -561,8 +714,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.p_spec.removeItem(c)
             self.p_spec.legend.removeItem(c)
         self.c_comps = []
+        self.comp_colors = {}
         for i, name in enumerate(res.features):
             col = COMPONENT_COLORS[i % len(COMPONENT_COLORS)]
+            self.comp_colors[name] = col
             self.c_comps.append(self.p_spec.plot(
                 pen=pg.mkPen(col, width=1.4), name=name, connect="finite"))
 
@@ -576,6 +731,10 @@ class MainWindow(QtWidgets.QMainWindow):
             r.setZValue(-10)
             self.p_spec.addItem(r, ignoreBounds=True)
             self.cont_regions.append(r)
+
+        self.curves_dlg.rebuild(self._curve_entries())
+        self._apply_visibility()
+        self.header_dlg.set_headers(res.headers, Path(path).name)
 
         self.map_combo.blockSignals(True)
         self.map_combo.clear()
@@ -634,13 +793,13 @@ class MainWindow(QtWidgets.QMainWindow):
         return self._span(lo, hi)
 
     def _current_limits(self, m: adapter.MapSpec):
-        return self._limits.get(m.key) or self._auto_limits(m.data)
+        return self._limits.get(m.key) or self._auto_limits(self._data(m))
 
     def _render_map(self):
         m = self._current_map()
         if m is None:
             return
-        d = m.data
+        d = self._data(m)
         if self.log_scale:
             with np.errstate(invalid="ignore", divide="ignore"):
                 disp = np.where(d > 0, np.log10(np.where(d > 0, d, 1.0)), np.nan)
@@ -656,9 +815,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if lim is not None:
             lv = (np.log10(lim[0]), np.log10(lim[1])) if self.log_scale else lim
             self.cbar.setLevels(lv)
-        self.map_plot.setTitle(f"{m.label}" + (f"  [{m.unit}]" if m.unit else "")
+        self.map_plot.setTitle(f"{m.label}" + ("  × −1" if m.key in self._negated else "")
+                               + (f"  [{m.unit}]" if m.unit else "")
                                + ("  (log)" if self.log_scale else ""))
-        self.contrast_dlg.sync(m, lim, self.log_scale, self.cmap_name)
+        self.contrast_dlg.sync(m, lim, self.log_scale, self.cmap_name,
+                               m.key in self._negated)
 
     def _set_limits(self, lo: float, hi: float) -> str | None:
         """Apply manual limits (data units). Returns an error message or None."""
@@ -675,8 +836,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._limits[m.key] = (lo, hi)
             self._render_map()
             return None
-        self.contrast_dlg.sync(m, self._current_limits(m),
-                               self.log_scale, self.cmap_name)
+        self.contrast_dlg.sync(m, self._current_limits(m), self.log_scale,
+                               self.cmap_name, m.key in self._negated)
         return err
 
     def _reset_limits(self, how: str):
@@ -686,7 +847,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if how == "auto":
             self._limits.pop(m.key, None)
         else:
-            v = self._values(m.data)
+            v = self._values(self._data(m))
             if v.size:
                 self._limits[m.key] = self._span(v.min(), v.max())
         self.contrast_dlg.msg.setText("")
@@ -705,6 +866,23 @@ class MainWindow(QtWidgets.QMainWindow):
         if name in self.cmaps:
             self.cmap_name = name
             self._render_map()
+
+    def _data(self, m) -> np.ndarray:
+        """Values of map `m` as displayed (multiplied by -1 if negated)."""
+        return -m.data if m.key in self._negated else m.data
+
+    def _set_negated(self, on: bool):
+        m = self._current_map()
+        if m is None or (m.key in self._negated) == on:
+            return
+        (self._negated.add if on else self._negated.discard)(m.key)
+        lim = self._limits.pop(m.key, None)
+        if lim is not None:  # keep the same pixels at the ends of the scale
+            lo, hi = -lim[1], -lim[0]
+            if not (self.log_scale and lo <= 0):
+                self._limits[m.key] = (lo, hi)
+        self.contrast_dlg.msg.setText("")
+        self._render_map()
 
     def _show_contrast(self):
         self._render_map()  # refresh the fields
@@ -737,7 +915,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.hover_label.setText(" ")
         else:
             row, col = sp
-            v = self.result.maps[self.map_combo.currentIndex()].data[row, col]
+            v = self._data(self.result.maps[self.map_combo.currentIndex()])[row, col]
             txt = "masked" if not np.isfinite(v) else f"{v:.4g}"
             self.hover_label.setText(f"x={col}  y={row}   value: {txt}")
         if self.hover_btn.isChecked():
@@ -803,7 +981,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_markers()
         w = res.wave
         if not res.is_valid(row, col):
-            for c in (self.c_data, self.c_cont, self.c_model, self.c_res, *self.c_comps):
+            for c in (self.c_data, self.c_cont, self.c_stellar, self.c_model, self.c_res,
+                      *self.c_comps):
                 c.setData([], [])
             self.p_spec.setTitle(f"spaxel (x={col}, y={row}): masked / not fitted")
             self._refresh_info()
@@ -812,6 +991,10 @@ class MainWindow(QtWidgets.QMainWindow):
         s = res.spectrum(row, col)
         self.c_data.setData(w, s["data"])
         self.c_cont.setData(w, s["continuum"], connect="finite")
+        if "stellar" in s:
+            self.c_stellar.setData(w, s["stellar"], connect="finite")
+        else:
+            self.c_stellar.setData([], [])
         self.c_model.setData(w, s["model"], connect="finite")
         self.c_res.setData(w, s["residual"], connect="finite")
         comps = res.components(row, col)
@@ -830,7 +1013,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._autoscale_y()
 
         chi = next((m.data[row, col] for m in res.maps if m.key == "RED_CHI"), np.nan)
-        self.p_spec.setTitle(f"spaxel (x={col}, y={row})   reduced χ² = {chi:.3g}")
+        kind = res.baseline_kind(row, col)
+        note = {"FITCONT": "", "other": "   (model baseline ≠ FITCONT)"}.get(
+            kind, f"   (model baseline = {kind})")
+        self.p_spec.setTitle(f"spaxel (x={col}, y={row})   reduced χ² = {chi:.3g}{note}")
         self._refresh_info()
 
     # --------------------------------------------------- view control
@@ -858,6 +1044,12 @@ class MainWindow(QtWidgets.QMainWindow):
             top, bot = np.percentile(d, 99), np.percentile(d, 1)
         else:
             return
+        st = s.get("stellar")
+        if st is not None and "stellar" not in self.hidden:
+            st = st[vis]
+            st = st[np.isfinite(st)]
+            if st.size and np.any(st != 0):  # an all-zero STELLAR would squash the plot
+                top, bot = max(top, st.max()), min(bot, st.min())
         pad = 0.08 * (top - bot) if top > bot else (abs(top) or 1.0) * 0.1
         self.p_spec.setYRange(bot - pad, top + pad, padding=0)
 
@@ -930,6 +1122,65 @@ class MainWindow(QtWidgets.QMainWindow):
             self.auto_y.setChecked(False)
             self.p_spec.setYRange(lo, hi, padding=0)
         self._sync_fields(force=True)
+
+    # -------------------------------------------------- curve visibility
+    def _curve_entries(self) -> list[tuple[str, str, str | None]]:
+        e = [("data", "Data", "#7d8590"), ("model", "Model", "#ffffff"),
+             ("continuum", "Continuum (FITCONT)", "#ffb703")]
+        if self.result.stellar is not None:
+            e.append(("stellar", "Stellar population (STELLAR)", "#e07a5f"))
+        e += [(f"line:{n}", n, self.comp_colors.get(n)) for n in self.result.features]
+        e += [("residual", "Residuals", "#7d8590"),
+              ("fitwin", "Fit window shading", None),
+              ("contwin", "Continuum window shading", None)]
+        return e
+
+    def _curve_items(self) -> dict[str, list]:
+        items = {"data": [self.c_data], "model": [self.c_model],
+                 "continuum": [self.c_cont], "stellar": [self.c_stellar],
+                 "residual": [self.c_res],
+                 "fitwin": [self.fit_region], "contwin": list(self.cont_regions)}
+        if self.result is not None:
+            for name, curve in zip(self.result.features, self.c_comps):
+                items[f"line:{name}"] = [curve]
+        return items
+
+    def _set_curve_visible(self, key: str, on: bool):
+        (self.hidden.discard if on else self.hidden.add)(key)
+        self._apply_visibility()
+        if key == "stellar" and self.auto_y.isChecked():
+            self._autoscale_y()
+
+    def _apply_visibility(self):
+        items = self._curve_items()
+        for key, its in items.items():
+            for it in its:
+                it.setVisible(key not in self.hidden)
+        # legend lists only what is shown, in a fixed order
+        legend = self.p_spec.legend
+        legend.clear()
+        named = [("data", "data"), ("continuum", "continuum"), ("model", "model")]
+        if self.result is not None and self.result.stellar is not None:
+            named.insert(2, ("stellar", "stellar"))
+        if self.result is not None:
+            named += [(f"line:{n}", n) for n in self.result.features]
+        for key, label in named:
+            if key in items and key not in self.hidden:
+                legend.addItem(items[key][0], label)
+
+    def _show_curves(self):
+        if self.result is None:
+            return
+        self.curves_dlg.show()
+        self.curves_dlg.raise_()
+        self.curves_dlg.activateWindow()
+
+    def _show_headers(self):
+        if self.result is None:
+            return
+        self.header_dlg.show()
+        self.header_dlg.raise_()
+        self.header_dlg.activateWindow()
 
     # ------------------------------------------------------ fit info
     def _show_info(self):
