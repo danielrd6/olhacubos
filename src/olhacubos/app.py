@@ -9,6 +9,7 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from . import adapter
+from . import help as help_menu
 
 BG, FG = "#14161a", "#c8ccd4"
 COMPONENT_COLORS = ["#4cc9f0", "#f72585", "#b8f34a", "#ffb703", "#9d4edd", "#2ec4b6"]
@@ -692,6 +693,7 @@ class MainWindow(QtWidgets.QMainWindow):
         act4.setShortcut("Ctrl+L")
         act4.triggered.connect(self._show_curves)
         view.addAction(act4)
+        help_menu.install(self)
 
     # --------------------------------------------------------- loading
     def _open_dialog(self):
