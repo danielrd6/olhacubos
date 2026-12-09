@@ -544,7 +544,10 @@ class MainWindow(QtWidgets.QMainWindow):
         lv.addWidget(self.map_view, 1)
 
         self.hover_label = QtWidgets.QLabel(" ")
-        self.hover_label.setStyleSheet("color:#9aa3b2; font-family:monospace;")
+        self.hover_label.setFont(
+            QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
+        )
+        self.hover_label.setStyleSheet("color:#9aa3b2")
         lv.addWidget(self.hover_label)
 
         # --- right: toolbar + spectrum + residuals ---
